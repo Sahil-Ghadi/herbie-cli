@@ -10,10 +10,14 @@ Each phase must be completed before moving to the next. Core runtime components 
 
 - [x] **1.1 Project initialization**: Strict TypeScript setup, pnpm tooling, directory boundaries, Git configuration, Vitest infrastructure, linter/formatter, and initial documentation.
 - [x] **1.2 Core message architecture**: Provider-agnostic, immutable conversation and content-block types (`src/core/messages.ts`) with structured tool arguments, tool results, provider metadata, and separated system prompt context.
-- [ ] **1.3 Interactive terminal input**: Node.js Readline-based REPL loop for user prompts and commands.
-- [ ] **1.4 Connect first LLM provider**: Provider abstraction and initial provider integration.
-- [ ] **1.5 Streaming responses**: Incremental token streaming from the provider to the CLI interface.
-- [ ] **1.6 Tool-calling loop**: Structured tool schema validation (Zod) and agentic tool execution loop.
+- [x] **1.3 Universal provider abstraction**: Provider contracts (`src/providers/types.ts`), structured provider errors (`src/providers/errors.ts`), and provider registry (`src/providers/registry.ts`).
+- [x] **1.4 First LLM integration**: Protocol-adapter provider architecture (`adapters/chat-completions.ts`, `adapters/ollama-native.ts`, `shared/http.ts`, `models.ts`) with thin Groq (free-tier cloud) and Ollama (local) entries — automated tests and live Groq/Ollama text + tool-call verification complete.
+- [x] **1.5 Interactive terminal input**: Original Herbie terminal visual identity (mascot, compact welcome banner, mint-green theme, `NO_COLOR`/ASCII/narrow-width support), Node.js Readline REPL, slash commands (`/help`, `/model`, `/provider`, `/clear`, `/status`, `/exit`), single-prompt mode, and secure `.env` configuration.
+- [x] **1.6 Streaming responses**: Provider-independent `AsyncIterable<ProviderStreamEvent>` streaming contract, shared UTF-8 SSE/NDJSON parsers (`src/providers/shared/streams.ts`), Groq SSE and native Ollama NDJSON streaming, progressive terminal rendering with spinner handoff, and mid-stream `Ctrl+C` cancellation with consistent history rollback.
+- [ ] **1.7 Tool registry**: Tool registration, Zod input validation, and projection to provider `ToolDefinition`s.
+- [ ] **1.8 Agentic loop**: Core multi-turn tool-calling execution loop decoupled from terminal I/O.
+- [ ] **1.9 Cancellation and error handling**: End-to-end `AbortSignal` propagation and graceful error recovery.
+- [ ] **1.10 Complete runtime testing**: End-to-end integration tests for the Phase 1 runtime and CLI flow.
 
 ## Phase 2 — Coding capabilities
 

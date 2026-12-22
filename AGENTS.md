@@ -60,12 +60,24 @@ The assistant supports with:
 
 ```text
 src/
-├── index.ts        # Public package entry point
-├── cli/            # Terminal interface (Readline initially, Ink in Phase 5)
-├── core/           # UI-agnostic agent runtime & context management (author-owned)
-├── providers/      # LLM provider interfaces & implementations (author-owned)
-└── tools/          # Tool schemas & execution engine (author-owned)
-tests/              # Vitest unit & integration tests
+├── index.ts                # Public package entry point
+├── config/
+│   └── settings.ts         # Secure .env loader, CLI flag parser & free-only provider setup
+├── cli/                    # Terminal interface (Readline initially, Ink in Phase 5)
+│   ├── index.ts            # CLI entry point (--version, --help, -p single-prompt, REPL)
+│   ├── session.ts          # In-memory CLI conversation state & provider-switch sanitization
+│   ├── repl.ts             # Node.js Readline interactive REPL loop
+│   ├── commands.ts         # Slash commands (/help, /model, /provider, /clear, /status, /exit)
+│   └── ui/                 # Herbie visual identity (mascot, banner, theme, renderer)
+├── core/                   # UI-agnostic agent runtime & context management (author-owned)
+├── providers/              # Provider contracts, shared HTTP/streams, protocol adapters & thin entries
+│   ├── shared/             # Reusable native-fetch HTTP transport, SSE/NDJSON parsers & JSON helpers
+│   ├── adapters/           # Shared protocol implementations (chat-completions, ollama-native)
+│   ├── models.ts           # Curated free-tier model catalogs
+│   ├── groq.ts             # Groq free-tier provider entry
+│   └── ollama.ts           # Local Ollama provider entry
+└── tools/                  # Tool schemas & execution engine (author-owned)
+tests/                      # Vitest unit & integration tests
 ```
 
 ---
