@@ -9,10 +9,11 @@ Each phase must be completed before moving to the next. Core runtime components 
 ## Phase 1 — Basic CLI and agent runtime
 
 - [x] **1.1 Project initialization**: Strict TypeScript setup, pnpm tooling, directory boundaries, Git configuration, Vitest infrastructure, linter/formatter, and initial documentation.
-- [ ] **1.2 Interactive terminal input**: Node.js Readline-based REPL loop for user prompts and commands.
-- [ ] **1.3 Connect first LLM provider**: Provider abstraction and initial provider integration.
-- [ ] **1.4 Streaming responses**: Incremental token streaming from the provider to the CLI interface.
-- [ ] **1.5 Tool-calling loop**: Structured tool schema validation (Zod) and agentic tool execution loop.
+- [x] **1.2 Core message architecture**: Provider-agnostic, immutable conversation and content-block types (`src/core/messages.ts`) with structured tool arguments, tool results, provider metadata, and separated system prompt context.
+- [ ] **1.3 Interactive terminal input**: Node.js Readline-based REPL loop for user prompts and commands.
+- [ ] **1.4 Connect first LLM provider**: Provider abstraction and initial provider integration.
+- [ ] **1.5 Streaming responses**: Incremental token streaming from the provider to the CLI interface.
+- [ ] **1.6 Tool-calling loop**: Structured tool schema validation (Zod) and agentic tool execution loop.
 
 ## Phase 2 — Coding capabilities
 
