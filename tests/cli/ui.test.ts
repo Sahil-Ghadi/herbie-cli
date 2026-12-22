@@ -6,6 +6,7 @@ import {
   HERBIE_WORDMARK_ASCII,
   HERBIE_WORDMARK_UNICODE,
   HERBIE_WORDMARK_WIDTH,
+  playWordmarkIntro,
   renderWelcomeBanner,
   renderWordmarkLines,
 } from "../../src/cli/ui/banner.js";
@@ -168,6 +169,77 @@ describe("Herbie robot mascot module", () => {
 });
 
 describe("welcome banner and narrow terminal adaptation", () => {
+  it("reveals six letters in place and leaves the cursor at the banner origin", async () => {
+    vi.useFakeTimers();
+    try {
+      const theme = createTheme({
+        isTTY: true,
+        columns: 80,
+        colorLevel: "truecolor",
+        unicode: true,
+      });
+      const chunks: string[] = [];
+      const intro = playWordmarkIntro(theme, (chunk) => chunks.push(chunk));
+      await vi.runAllTimersAsync();
+      await intro;
+      expect(chunks).toHaveLength(12);
+      const eyeRow = (frame: number) => chunks[frame * 2]?.split("\n")[5]?.split("   ")[0];
+      expect(eyeRow(2)).not.toBe(eyeRow(0));
+      expect(eyeRow(2)).toBe(`  ${renderMascotLines(theme, true)[4]}`);
+      expect(eyeRow(5)).toBe(eyeRow(0));
+      const banner = renderWelcomeBanner({
+        theme,
+        provider: "groq",
+        model: "test",
+        workspace: "~/dev",
+      });
+      const lines = stripAnsi(banner).split("\n");
+      for (const line of lines) expect(line.length).toBeLessThanOrEqual(80);
+      for (let i = 0; i < chunks.length; i += 2) {
+        expect(chunks[i + 1]).toBe("\r\x1b[7A");
+        const rows = stripAnsi(chunks[i] ?? "").split("\n");
+        expect(rows).toHaveLength(HERBIE_MASCOT_HEIGHT + 1);
+        expect(rows[0]).toBe("");
+        for (const row of rows.slice(2, 7))
+          expect(row.length).toBe(2 + HERBIE_MASCOT_WIDTH + 3 + HERBIE_WORDMARK_WIDTH);
+      }
+      expect(
+        stripAnsi(chunks[0] ?? "")
+          .split("\n")[3]
+          ?.trimEnd(),
+      ).toMatch(/██▄▄▄$/);
+      expect(
+        stripAnsi(chunks[10] ?? "")
+          .split("\n")
+          .slice(0, 7),
+      ).toEqual(lines.slice(0, 7));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("skips motion on redirected, monochrome, ASCII and stacked displays", async () => {
+    const write = vi.fn();
+    for (const override of [
+      { isTTY: false },
+      { colorLevel: "none" as const },
+      { unicode: false },
+      { columns: 59 },
+    ]) {
+      await playWordmarkIntro(
+        createTheme({
+          isTTY: true,
+          columns: 80,
+          colorLevel: "truecolor",
+          unicode: true,
+          ...override,
+        }),
+        write,
+      );
+    }
+    expect(write).not.toHaveBeenCalled();
+  });
+
   it("renders side-by-side H.E.R.B.I.E. robot and mint-green HERBIE block lettering with version, tagline, and footer", () => {
     const theme = createTheme({
       isTTY: true,
@@ -193,18 +265,18 @@ describe("welcome banner and narrow terminal adaptation", () => {
     const plain = stripAnsi(banner);
     const lines = plain.split("\n");
 
-    // Side-by-side: rows 0..4 each contain both the 16-col robot and the 38-col block wordmark.
+    expect(lines[0]).toBe("");
+    expect(lines[1]?.startsWith("  ")).toBe(true);
     for (let i = 0; i < 5; i += 1) {
-      expect(lines[i]).toContain(HERBIE_WORDMARK_UNICODE[i]);
-      expect((lines[i] ?? "").length).toBe(HERBIE_MASCOT_WIDTH + 3 + HERBIE_WORDMARK_WIDTH);
+      expect(lines[i + 2]).toContain(HERBIE_WORDMARK_UNICODE[i]);
+      expect((lines[i + 2] ?? "").length).toBe(2 + HERBIE_MASCOT_WIDTH + 3 + HERBIE_WORDMARK_WIDTH);
     }
 
-    // Row 6 places version and tagline beneath the lettering beside the bottom of the robot.
-    expect(lines[6]).toContain("v0.1.0");
-    expect(lines[6]).toContain(HERBIE_TAGLINE);
+    expect(lines[7]?.trimEnd()).toBe(`  ${stripAnsi(renderMascotLines(theme)[6] ?? "").trimEnd()}`);
+    expect(lines[8]).toBe(`${" ".repeat(2 + HERBIE_MASCOT_WIDTH + 3)}v0.1.0 · ${HERBIE_TAGLINE}`);
 
     // Metadata & hints sit below the entire banner.
-    const footer = lines.slice(8).join("\n");
+    const footer = lines.slice(10).join("\n");
     expect(footer).toContain("groq");
     expect(footer).toContain("openai/gpt-oss-120b");
     expect(footer).toContain("herbie-cli");
@@ -217,7 +289,7 @@ describe("welcome banner and narrow terminal adaptation", () => {
   it("adapts cleanly across standard (64), medium-narrow (48), and ultra-narrow (30) widths in pure ASCII + NO_COLOR", () => {
     const longWorkspace = "C:\\Users\\developer\\Documents\\Repositories\\open-source\\herbie-cli";
 
-    for (const width of [64, 48, 30]) {
+    for (const width of [87, 86, 64, 60, 59, 48, 44, 42, 30]) {
       const theme = createTheme({
         isTTY: false,
         columns: width,

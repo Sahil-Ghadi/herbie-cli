@@ -5,7 +5,8 @@ import { ProviderError } from "../providers/errors.js";
 import { GROQ_PROVIDER_ID } from "../providers/models.js";
 import { handleSlashCommand } from "./commands.js";
 import type { CliSession } from "./session.js";
-import { renderWelcomeBanner } from "./ui/banner.js";
+import { playWordmarkIntro, renderWelcomeBanner } from "./ui/banner.js";
+import { HERBIE_MASCOT_HEIGHT } from "./ui/mascot.js";
 import {
   type AgentEventRenderer,
   createAgentEventRenderer,
@@ -51,6 +52,9 @@ export async function runRepl(options: ReplOptions): Promise<number> {
   const getLastModel = (provider: SupportedProviderId): string => lastModels[provider];
 
   const isTerminal = Boolean((input as { readonly isTTY?: boolean }).isTTY);
+  if (isTerminal && (output as NodeJS.WriteStream).rows > HERBIE_MASCOT_HEIGHT) {
+    await playWordmarkIntro(theme, (chunk) => io.write(chunk), options.signal);
+  }
   const rl = createInterface({
     input,
     output,

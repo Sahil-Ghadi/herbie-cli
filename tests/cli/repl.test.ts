@@ -410,9 +410,9 @@ describe("interactive REPL, slash commands, history, and provider switching", ()
     const stderr = getStderr();
 
     expect(code).toBe(0);
-    expect(stdout).toContain("█   █  █████  ████▄  ████▄  ███  █████");
+    expect(stdout).toContain("██▄▄▄  ▄████▄ ██▄██ ██▄▄▄▄      ▄████▄");
     expect(stdout).toContain("Built for developers. Free by design.");
-    expect(stdout).toContain("▐█▌ [◉]  ▪ ▐█▌");
+    expect(stdout).toContain("███  ██  ██  ███");
     expect(stdout).toContain("herbie-cli");
     expect(stdout).toContain("Commands");
     expect(stdout).toContain("Groq free-tier models");

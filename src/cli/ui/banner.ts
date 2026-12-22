@@ -6,38 +6,31 @@ import { colorizeFg, type RgbColor, type TerminalTheme } from "./theme.js";
 export const HERBIE_WORDMARK = "HERBIE";
 export const HERBIE_TAGLINE = "Built for developers. Free by design.";
 
-export const HERBIE_WORDMARK_WIDTH = 38;
+// Half blocks give the lowercase letters rounded corners and a square pixel grid.
+const letters = [
+  ["██    ", "██▄▄▄ ", "██▀▀██", "██  ██", "██  ██"],
+  ["      ", "▄████▄", "██▄▄██", "██▀▀▀▀", "▀████▀"],
+  ["     ", "██▄██", "██▀  ", "██   ", "██   "],
+  ["██     ", "██▄▄▄▄ ", "██▀▀▀██", "██   ██", "██████▀"],
+  [" ▄▄", "   ", " ██", " ██", " ██"],
+  ["      ", "▄████▄", "██▄▄██", "██▀▀▀▀", "▀████▀"],
+] as const;
 
-/**
- * Large, bold 5-row Unicode block typography for HERBIE (38 columns wide).
- */
-export const HERBIE_WORDMARK_UNICODE: readonly [string, string, string, string, string] = [
-  "█   █  █████  ████▄  ████▄  ███  █████",
-  "█   █  █      █   █  █   █   █   █    ",
-  "█████  ████   ████▀  ████▄   █   ████ ",
-  "█   █  █      █  █   █   █   █   █    ",
-  "█   █  █████  █   █  ████▀  ███  █████",
+function wordmarkRow(row: number): string {
+  return letters.map((letter) => letter[row]).join(" ");
+}
+
+export const HERBIE_WORDMARK_UNICODE = [0, 1, 2, 3, 4].map(wordmarkRow);
+export const HERBIE_WORDMARK_WIDTH = wordmarkRow(0).length;
+export const HERBIE_WORDMARK_ASCII = [
+  "##                  ##       ##       ",
+  "## ###  ####  ## ## ## ###       #### ",
+  "###  # ##__## ###   ###  ##  ## ##__##",
+  "##  ## ##     ##    ##   ##  ## ##    ",
+  "##  ##  ####  ##    ######   ##  #### ",
 ];
 
-/**
- * Pure 7-bit ASCII 5-row block typography fallback for HERBIE (38 columns wide).
- */
-export const HERBIE_WORDMARK_ASCII: readonly [string, string, string, string, string] = [
-  "#   #  #####  ####   ####   ###  #####",
-  "#   #  #      #   #  #   #   #   #    ",
-  "#####  ####   ####   ####    #   #### ",
-  "#   #  #      #  #   #   #   #   #    ",
-  "#   #  #####  #   #  ####   ###  #####",
-];
-
-// Subtle mint-green vertical gradient across the 5 rows of HERBIE block lettering.
-const WORDMARK_MINT_GRADIENT: readonly [RgbColor, RgbColor, RgbColor, RgbColor, RgbColor] = [
-  { r: 153, g: 246, b: 228, ansi256: 158, basicFg: 92, basicBg: 102 },
-  { r: 118, g: 240, b: 220, ansi256: 122, basicFg: 92, basicBg: 102 },
-  { r: 94, g: 234, b: 212, ansi256: 121, basicFg: 92, basicBg: 102 },
-  { r: 64, g: 222, b: 200, ansi256: 85, basicFg: 32, basicBg: 42 },
-  { r: 45, g: 212, b: 191, ansi256: 80, basicFg: 32, basicBg: 42 },
-];
+const ice: RgbColor = { r: 224, g: 255, b: 251, ansi256: 195, basicFg: 97, basicBg: 107 };
 
 export interface WelcomeBannerInput {
   readonly version?: string;
@@ -47,14 +40,59 @@ export interface WelcomeBannerInput {
   readonly theme: TerminalTheme;
 }
 
-export function renderWordmarkLines(theme: TerminalTheme): readonly string[] {
-  const rawLines = theme.capabilities.unicode ? HERBIE_WORDMARK_UNICODE : HERBIE_WORDMARK_ASCII;
-  const level = theme.capabilities.colorLevel;
+export function renderWordmarkLines(
+  theme: TerminalTheme,
+  activeLetter: number = letters.length,
+): readonly string[] {
+  const { unicode, colorLevel } = theme.capabilities;
+  if (!unicode) return HERBIE_WORDMARK_ASCII.map(theme.accentBold);
 
-  return rawLines.map((line, idx) => {
-    const tone = WORDMARK_MINT_GRADIENT[idx] ?? WORDMARK_MINT_GRADIENT[2];
-    return colorizeFg(line, tone, level, true);
-  });
+  return HERBIE_WORDMARK_UNICODE.map((_, row) =>
+    letters
+      .map((letter, index) => {
+        const pixels = letter[row] ?? "";
+        if (index > activeLetter) return " ".repeat(pixels.length);
+        if (index === activeLetter) return colorizeFg(pixels, ice, colorLevel);
+        if (index === 4 && row === 0) return theme.warning(pixels);
+        return row === 4 ? theme.accentSoft(pixels) : theme.accent(pixels);
+      })
+      .join(" "),
+  );
+}
+
+const padding = "  ";
+const gap = "   ";
+
+function heroRows(face: readonly string[], logo: readonly string[]) {
+  const offset = Math.floor((face.length - logo.length) / 2);
+  return [
+    "",
+    ...face.map((line, row) => {
+      const text = logo[row - offset];
+      return padding + line + (text ? gap + text : "");
+    }),
+  ];
+}
+
+// Rewind the full mascot before each frame. Readline takes over after the intro.
+export async function playWordmarkIntro(
+  theme: TerminalTheme,
+  write: (chunk: string) => void,
+  signal?: AbortSignal,
+): Promise<void> {
+  const { isTTY, columns, colorLevel, unicode } = theme.capabilities;
+  if (!isTTY || columns < 60 || colorLevel === "none" || !unicode) return;
+
+  const mascot = renderMascotLines(theme);
+  const blink = renderMascotLines(theme, true);
+  for (let index = 0; index < letters.length && !signal?.aborted; index++) {
+    const face = index === 2 || index === 3 ? blink : mascot;
+    const logo = renderWordmarkLines(theme, index);
+    const rows = heroRows(face, logo);
+    write(rows.join("\n"));
+    await new Promise((resolve) => setTimeout(resolve, 55));
+    write(`\r\x1b[${rows.length - 1}A`);
+  }
 }
 
 export function formatWorkspacePath(
@@ -104,7 +142,7 @@ function formatFooterLines(
 
   const infoLines =
     maxLineWidth >= 68 &&
-    input.provider.length + modelDisplay.length + workspaceDisplay.length + 6 <= maxLineWidth
+    input.provider.length + modelDisplay.length + workspaceDisplay.length + 8 <= maxLineWidth
       ? [
           `${theme.accent(input.provider)} ${theme.dim(sep)} ${theme.bold(modelDisplay)}  ${theme.dim(sep)}  ${theme.dim(workspaceDisplay)}`,
         ]
@@ -114,9 +152,9 @@ function formatFooterLines(
         ];
 
   const hints =
-    maxLineWidth >= 74
+    maxLineWidth >= 85
       ? `${theme.accent("/help")} ${theme.dim("commands")}  ${theme.dim(sep)}  ${theme.accent("/model")} ${theme.dim("models")}  ${theme.dim(sep)}  ${theme.accent("/provider")} ${theme.dim("switch")}  ${theme.dim(sep)}  ${theme.accent("/status")} ${theme.dim("info")}  ${theme.dim(sep)}  ${theme.accent("/exit")} ${theme.dim("quit")}`
-      : maxLineWidth >= 42
+      : maxLineWidth >= 44
         ? `${theme.accent("/help")} ${theme.dim(sep)} ${theme.accent("/model")} ${theme.dim(sep)} ${theme.accent("/provider")} ${theme.dim(sep)} ${theme.accent("/status")} ${theme.dim(sep)} ${theme.accent("/exit")}`
         : theme.dim("/help /model /provider /exit");
 
@@ -133,57 +171,24 @@ export function renderWelcomeBanner(input: WelcomeBannerInput): string {
   const mascot = renderMascotLines(theme);
   const wordmark = renderWordmarkLines(theme);
 
-  // Wide & standard terminal (>= 60 columns):
-  // Detailed H.E.R.B.I.E. robot on the left, large mint-green HERBIE block lettering
-  // immediately to its right (vertically aligned across 7 rows), version + tagline
-  // directly beneath the lettering, and provider/model/workspace/hints below the banner.
+  const inset = columns >= 30 ? padding : "";
+  const width = columns - inset.length;
+  const footer = formatFooterLines(input, modelLabel, width).map((line) => inset + line);
+  const versionLabel = `v${version} ${sep} `;
   if (columns >= 60) {
-    const gap = "   ";
-    const rightBudget = Math.max(HERBIE_WORDMARK_WIDTH, columns - HERBIE_MASCOT_WIDTH - gap.length);
-    const versionPrefix = `v${version} ${sep} `;
-    const taglineDisplay = truncateText(
-      HERBIE_TAGLINE,
-      Math.max(12, rightBudget - versionPrefix.length),
-      unicode,
-    );
-
-    const heroLines = [
-      `${mascot[0] ?? ""}${gap}${wordmark[0] ?? ""}`,
-      `${mascot[1] ?? ""}${gap}${wordmark[1] ?? ""}`,
-      `${mascot[2] ?? ""}${gap}${wordmark[2] ?? ""}`,
-      `${mascot[3] ?? ""}${gap}${wordmark[3] ?? ""}`,
-      `${mascot[4] ?? ""}${gap}${wordmark[4] ?? ""}`,
-      `${mascot[5] ?? ""}`,
-      `${mascot[6] ?? ""}${gap}${theme.muted(`v${version}`)} ${theme.dim(sep)} ${theme.muted(taglineDisplay)}`,
-    ];
-
-    const footerLines = formatFooterLines(input, modelLabel, columns);
-    return [...heroLines, "", ...footerLines].join("\n");
+    const budget = width - HERBIE_MASCOT_WIDTH - gap.length - versionLabel.length;
+    const caption = theme.muted(versionLabel + truncateText(HERBIE_TAGLINE, budget, unicode));
+    const indent = inset + " ".repeat(HERBIE_MASCOT_WIDTH) + gap;
+    return [...heroRows(mascot, wordmark), indent + caption, "", ...footer].join("\n");
   }
 
-  // Medium-narrow terminal (42-59 columns):
-  // Stacked H.E.R.B.I.E. robot + full 38-col HERBIE block lettering so neither wraps.
-  if (columns >= 42) {
-    const maxLineWidth = columns;
-    const versionTagline = truncateText(
-      `v${version} ${sep} ${HERBIE_TAGLINE}`,
-      maxLineWidth,
-      unicode,
-    );
-    const footerLines = formatFooterLines(input, modelLabel, maxLineWidth);
-
-    return [...mascot, "", ...wordmark, theme.muted(versionTagline), "", ...footerLines].join("\n");
-  }
-
-  // Ultra-narrow terminal (< 42 columns): compact single-column stacked layout.
-  const maxLineWidth = Math.max(16, columns);
-  const footerLines = formatFooterLines(input, modelLabel, maxLineWidth);
-
-  return [
-    ...mascot,
-    `${theme.accentBold(HERBIE_WORDMARK)} ${theme.muted(`v${version}`)}`,
-    theme.muted(truncateText(HERBIE_TAGLINE, maxLineWidth, unicode)),
-    "",
-    ...footerLines,
-  ].join("\n");
+  const title =
+    columns >= 42
+      ? ["", ...wordmark, theme.muted(truncateText(versionLabel + HERBIE_TAGLINE, width, unicode))]
+      : [
+          `${theme.accentBold(HERBIE_WORDMARK)} ${theme.muted(`v${version}`)}`,
+          theme.muted(truncateText(HERBIE_TAGLINE, width, unicode)),
+        ];
+  const stacked = [...mascot, ...title].map((line) => (line ? inset + line : ""));
+  return ["", ...stacked, "", ...footer].join("\n");
 }
