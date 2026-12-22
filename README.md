@@ -39,9 +39,17 @@ pnpm build
 node dist/cli/index.js --version
 ```
 
-## Interactive CLI, Visual Identity & Real-Time Streaming (Phases 1.5–1.6)
+## Interactive CLI, Streaming, Agent Loop & Reliability (Phases 1.5–1.9)
 
-Launching `pnpm dev` (or `node dist/cli/index.js`) opens Herbie's interactive Readline REPL featuring Herbie's compact robot mascot, mint-green visual theme, active provider/model/workspace header, and **real-time streaming text generation** (Groq SSE and native Ollama NDJSON). A lightweight spinner appears until the first visible token arrives, then clears automatically as tokens stream progressively.
+Launching `pnpm dev` (or `node dist/cli/index.js`) opens Herbie's interactive Readline REPL featuring Herbie's pixel-art H.E.R.B.I.E. mascot, mint-green visual theme, **real-time streaming** (Groq SSE and native Ollama NDJSON), and the **UI-independent autonomous agentic loop** (`src/core/agent.ts`). When the model invokes any authorized built-in demonstration tool (`echo`, `calculator`, `get_current_time`), Herbie validates arguments with Zod, checks fail-closed permissions, displays compact status lines (`Calling calculator…` / `✓ calculator completed`), feeds the paired `ToolResultMessage` back to the model, and streams the final answer.
+
+### Cancellation, Error Handling & Security
+
+- **End-to-end `AbortSignal` propagation**: Pressing `Ctrl+C` cancels active agent turns, aborts underlying `fetch` requests and active SSE/NDJSON streams, cancels cooperative tools, clears timers/listeners, and restores the prompt (or exits cleanly when idle; single-prompt `-p` returns exit code `130` on interrupt).
+- **Cooperative cancellation limitation**: JavaScript executes on a single event loop and cannot forcibly terminate arbitrary synchronous or non-cooperative code inside a custom tool's `execute()` function; Herbie aborts `context.signal` and settles the tool boundary promptly so the host runtime regains control.
+- **Transactional history & failed-run token accounting**: Failed or cancelled runs roll back conversation history cleanly (zero orphaned tool calls), while tokens already consumed before failure/cancellation remain accounted for in `/status`.
+- **Concurrent-run protection**: Overlapping `Agent.run()`, `switchModel()`, and `clearHistory()` calls are rejected cleanly while an agent turn is in progress.
+- **Terminal & credential safety**: Untrusted model output, tool names, and remote error details are sanitized against malicious ANSI/OSC/control sequences (including sequences split across streaming chunks), and API keys/Bearer tokens/query secrets are redacted across HTTP, agent, tool, and CLI error paths.
 
 ### CLI Options
 
@@ -158,6 +166,17 @@ pnpm dev -- --provider ollama --model qwen3:8b -p "Write a 3-line haiku about Ty
 $env:NO_COLOR="1"; pnpm dev -- --help; Remove-Item Env:NO_COLOR
 $env:HERBIE_ASCII="1"; pnpm dev; Remove-Item Env:HERBIE_ASCII
 
+# Autonomous tool-calling verification (Groq free tier)
+pnpm dev -- --provider groq --model openai/gpt-oss-120b -p "Calculate 125 multiplied by 48 using the calculator tool."
+pnpm dev -- --provider groq --model openai/gpt-oss-120b -p "What is the current time in UTC? Use get_current_time."
+
+# Autonomous tool-calling verification (local Ollama with tool-capable model, e.g., qwen2.5:3b)
+pnpm dev -- --provider ollama --model qwen2.5:3b -p "Calculate 125 multiplied by 48 using the calculator tool."
+pnpm dev -- --provider ollama --model qwen2.5:3b -p "Use the echo tool to echo 'Herbie agent loop online'."
+
+# Verify tool registry, validation, fail-closed permissions & demo tools offline
+pnpm exec tsx scripts/verify-tools.ts
+
 # Run development-only provider integration checks
 pnpm exec tsx scripts/verify-providers.ts --provider groq --mode text
 pnpm exec tsx scripts/verify-providers.ts --provider groq --mode tools
@@ -192,7 +211,13 @@ herbie-cli/
 │   │       ├── banner.ts       # Compact adaptive welcome screen
 │   │       ├── theme.ts        # Mint-green palette, NO_COLOR & terminal capability detection
 │   │       └── renderer.ts     # Prompt, loading indicator, status/help/error formatters
-│   ├── core/                   # Core message architecture (UI-independent)
+│   ├── core/                   # UI-independent autonomous agent runtime & message model
+│   │   ├── messages.ts         # Immutable message & content-block contracts
+│   │   ├── context.ts          # Immutable context helpers & provider-switch sanitization
+│   │   ├── errors.ts           # Structured AgentError hierarchy & recoverability metadata
+│   │   ├── events.ts           # AgentEvent union & AgentRunResult contracts
+│   │   ├── agent-loop.ts       # Bounded streaming/non-streaming multi-turn agentic loop
+│   │   └── agent.ts            # Stateful Agent with concurrency guard, transactional history & usage accounting
 │   ├── providers/
 │   │   ├── types.ts            # Universal provider & model contracts
 │   │   ├── errors.ts           # Structured ProviderError hierarchy
@@ -202,7 +227,15 @@ herbie-cli/
 │   │   ├── adapters/           # Protocol adapters (chat-completions, ollama-native)
 │   │   ├── groq.ts             # Thin Groq provider entry
 │   │   └── ollama.ts           # Thin local Ollama provider entry
-│   └── tools/                  # Reserved for Phase 1.7 tool registry
+│   └── tools/                  # Tool registry, fail-closed permissions, bounded executor & demo tools
+│       ├── types.ts            # Typed Tool<TInput>, defineTool & ToolExecutionResult contracts
+│       ├── errors.ts           # Structured ToolError hierarchy
+│       ├── events.ts           # Tool lifecycle events
+│       ├── permissions.ts      # Fail-closed authorization & harmless-demo policy
+│       ├── registry.ts         # ToolRegistry & Zod-to-JSON-Schema conversion
+│       ├── executor.ts         # Cancellable, timeout-bounded tool execution engine
+│       ├── index.ts            # Barrel exports & createBuiltinToolRegistry()
+│       └── builtin/            # echo, calculator, and get_current_time demo tools
 ├── scripts/                    # Development-only verification utilities (not packaged)
 ├── tests/                      # Vitest unit and integration tests (fully offline/mocked)
 ├── AGENTS.md                   # Engineering rules & contributor guidelines
@@ -211,6 +244,8 @@ herbie-cli/
 
 ## Documentation
 
+- [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — Layered architecture, module boundaries, security model, and known limitations.
+- [docs/PHASE1_REPORT.md](./docs/PHASE1_REPORT.md) — Phase 1 completion report, audit findings, benchmarks, and live verification checklist.
 - [ROADMAP.md](./ROADMAP.md) — Sequenced development plan and progress tracker.
 - [AGENTS.md](./AGENTS.md) — Architecture boundaries, development rules, and workflow conventions.
 

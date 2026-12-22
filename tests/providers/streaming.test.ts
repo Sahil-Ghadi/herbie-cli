@@ -592,4 +592,53 @@ describe("OllamaProvider NDJSON streaming", () => {
       }
     }
   });
+
+  it("propagates mid-stream abort to the underlying fetch AbortSignal and cleans up listeners", async () => {
+    const callerController = new AbortController();
+    let fetchSignal: AbortSignal | undefined;
+    let streamCancelled = false;
+
+    const stallingFetch: FetchLike = async (_url, init) => {
+      fetchSignal = init?.signal ?? undefined;
+      const body = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(
+            new TextEncoder().encode(
+              `${JSON.stringify({
+                model: "qwen3:8b",
+                message: { role: "assistant", content: "Hello" },
+                done: false,
+              })}\n`,
+            ),
+          );
+        },
+        cancel() {
+          streamCancelled = true;
+        },
+      });
+      return new Response(body, {
+        status: 200,
+        headers: { "content-type": "application/x-ndjson" },
+      });
+    };
+
+    const provider = new OllamaProvider({ fetch: stallingFetch, timeoutMs: 5_000 });
+    await expect(
+      (async () => {
+        for await (const event of provider.stream(
+          createOllamaRequest({ options: { signal: callerController.signal } }),
+        )) {
+          if (event.type === "text_delta") {
+            callerController.abort("user_abort_mid_stream");
+          }
+        }
+      })(),
+    ).rejects.toMatchObject({
+      name: "ProviderError",
+      details: { provider: "ollama", code: "aborted", retryable: false },
+    });
+
+    expect(fetchSignal?.aborted).toBe(true);
+    expect(streamCancelled).toBe(true);
+  });
 });

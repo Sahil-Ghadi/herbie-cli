@@ -648,6 +648,7 @@ export async function* streamChatCompletions(
     timeoutMs: options.timeoutMs,
     ...(signal !== undefined ? { signal } : {}),
     redactSecrets: [options.apiKey],
+    ...(response.dispose !== undefined ? { onDispose: response.dispose } : {}),
   };
 
   for await (const rawEvent of parseSseDataEvents(response.body, streamOptions)) {
@@ -781,6 +782,15 @@ export async function* streamChatCompletions(
       };
       yield { type: "usage", usage: latestUsage };
     }
+  }
+
+  if (signal?.aborted) {
+    throw new ProviderError(`${options.providerId} stream was aborted`, {
+      provider: options.providerId,
+      code: "aborted",
+      retryable: false,
+      ...(signal.reason !== undefined ? { cause: sanitizeErrorCause(signal.reason, redact) } : {}),
+    });
   }
 
   if (!sawDone && finishReasonRaw === undefined) {

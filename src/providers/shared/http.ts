@@ -36,6 +36,11 @@ export interface HttpStreamResponse {
   readonly status: number;
   readonly headers: Headers;
   readonly body: ReadableStream<Uint8Array>;
+  /**
+   * Releases the caller AbortSignal listener attached to the underlying fetch
+   * controller, and optionally aborts the underlying fetch request on early exit.
+   */
+  readonly dispose?: (abortUnderlying?: boolean) => void;
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -53,6 +58,11 @@ export function redactCredentials(text: string, secrets: readonly string[] = [])
   sanitized = sanitized
     .replace(/\bBearer\s+[A-Za-z0-9._\-~+/]+=*/gi, "Bearer [REDACTED]")
     .replace(/\bgsk_[A-Za-z0-9_-]{8,}\b/g, "[REDACTED]")
+    .replace(
+      /\b(x-api-key|api[-_]?key|authorization)\s*([:=])\s*["']?[A-Za-z0-9._\-~+/]{8,}["']?/gi,
+      "$1$2[REDACTED]",
+    )
+    .replace(/([?&](?:api_?key|key|token|access_token)=)[^&\s]+/gi, "$1[REDACTED]")
     .replace(/(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, "$1[REDACTED]@");
 
   return sanitized;
@@ -199,6 +209,72 @@ export function sanitizeErrorCause(error: unknown, redact: (text: string) => str
   return error;
 }
 
+const TIMEOUT_ERROR_CODES = new Set([
+  "ETIMEDOUT",
+  "UND_ERR_CONNECT_TIMEOUT",
+  "UND_ERR_HEADERS_TIMEOUT",
+  "UND_ERR_BODY_TIMEOUT",
+]);
+
+function extractErrorCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null) {
+    return undefined;
+  }
+
+  const record = error as { readonly code?: unknown; readonly cause?: unknown };
+  if (typeof record.code === "string" && record.code.trim().length > 0) {
+    return record.code.trim();
+  }
+
+  if (record.cause !== undefined && record.cause !== error) {
+    return extractErrorCode(record.cause);
+  }
+
+  return undefined;
+}
+
+function classifyNetworkFailure(
+  provider: string,
+  error: unknown,
+  redact: (text: string) => string,
+  phase: "request" | "response",
+): ProviderError {
+  const errCode = extractErrorCode(error);
+  const rawMessage = error instanceof Error ? redact(error.message) : redact(String(error));
+
+  if (errCode !== undefined && TIMEOUT_ERROR_CODES.has(errCode)) {
+    return new ProviderError(`${provider} connection timed out (${errCode}): ${rawMessage}`, {
+      provider,
+      code: "timeout",
+      retryable: true,
+      cause: sanitizeErrorCause(error, redact),
+    });
+  }
+
+  let detail = rawMessage;
+  if (errCode === "ENOTFOUND" || errCode === "EAI_AGAIN") {
+    detail = `DNS resolution failed (${errCode}): ${rawMessage}`;
+  } else if (errCode === "ECONNREFUSED") {
+    detail = `Connection refused (${errCode}): ${rawMessage}`;
+  } else if (errCode === "ECONNRESET") {
+    detail = `Connection reset by peer (${errCode}): ${rawMessage}`;
+  } else if (errCode !== undefined && !rawMessage.includes(errCode)) {
+    detail = `${rawMessage} (${errCode})`;
+  }
+
+  const prefix =
+    phase === "response"
+      ? `${provider} failed while reading response body`
+      : `${provider} network request failed`;
+
+  return new ProviderError(`${prefix}: ${detail}`, {
+    provider,
+    code: "network",
+    retryable: true,
+    cause: sanitizeErrorCause(error, redact),
+  });
+}
+
 export async function requestJson(options: HttpRequestOptions): Promise<HttpJsonResponse> {
   const fetchImpl = options.fetch ?? globalThis.fetch;
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
@@ -269,13 +345,7 @@ export async function requestJson(options: HttpRequestOptions): Promise<HttpJson
         });
       }
 
-      const detail = error instanceof Error ? redact(error.message) : redact(String(error));
-      throw new ProviderError(`${options.provider} network request failed: ${detail}`, {
-        provider: options.provider,
-        code: "network",
-        retryable: true,
-        cause: sanitizeErrorCause(error, redact),
-      });
+      throw classifyNetworkFailure(options.provider, error, redact, "request");
     }
 
     try {
@@ -299,13 +369,7 @@ export async function requestJson(options: HttpRequestOptions): Promise<HttpJson
         });
       }
 
-      const detail = error instanceof Error ? redact(error.message) : redact(String(error));
-      throw new ProviderError(`${options.provider} failed while reading response body: ${detail}`, {
-        provider: options.provider,
-        code: "network",
-        retryable: true,
-        cause: sanitizeErrorCause(error, redact),
-      });
+      throw classifyNetworkFailure(options.provider, error, redact, "response");
     }
   } finally {
     if (timeoutHandle !== undefined) {
@@ -406,6 +470,20 @@ export async function requestStream(options: HttpRequestOptions): Promise<HttpSt
     ...(options.body !== undefined ? { body: JSON.stringify(options.body) } : {}),
   };
 
+  let streamHandedOff = false;
+  let disposed = false;
+
+  const dispose = (abortUnderlying = false): void => {
+    if (disposed) {
+      return;
+    }
+    disposed = true;
+    options.signal?.removeEventListener("abort", onCallerAbort);
+    if (abortUnderlying && !controller.signal.aborted) {
+      controller.abort(options.signal?.reason ?? new Error("Stream closed."));
+    }
+  };
+
   try {
     let response: Response;
     try {
@@ -429,13 +507,7 @@ export async function requestStream(options: HttpRequestOptions): Promise<HttpSt
         });
       }
 
-      const detail = error instanceof Error ? redact(error.message) : redact(String(error));
-      throw new ProviderError(`${options.provider} network request failed: ${detail}`, {
-        provider: options.provider,
-        code: "network",
-        retryable: true,
-        cause: sanitizeErrorCause(error, redact),
-      });
+      throw classifyNetworkFailure(options.provider, error, redact, "request");
     }
 
     if (!response.ok) {
@@ -464,16 +536,7 @@ export async function requestStream(options: HttpRequestOptions): Promise<HttpSt
           });
         }
 
-        const detail = error instanceof Error ? redact(error.message) : redact(String(error));
-        throw new ProviderError(
-          `${options.provider} failed while reading error response body: ${detail}`,
-          {
-            provider: options.provider,
-            code: "network",
-            retryable: true,
-            cause: sanitizeErrorCause(error, redact),
-          },
-        );
+        throw classifyNetworkFailure(options.provider, error, redact, "response");
       }
 
       const parsed = bodyText.trim().length > 0 ? tryParseJson(bodyText) : undefined;
@@ -505,15 +568,19 @@ export async function requestStream(options: HttpRequestOptions): Promise<HttpSt
       );
     }
 
+    streamHandedOff = true;
     return {
       status: response.status,
       headers: response.headers,
       body: response.body,
+      dispose,
     };
   } finally {
     if (timeoutHandle !== undefined) {
       clearTimeout(timeoutHandle);
     }
-    options.signal?.removeEventListener("abort", onCallerAbort);
+    if (!streamHandedOff) {
+      dispose(false);
+    }
   }
 }

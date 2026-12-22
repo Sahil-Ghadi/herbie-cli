@@ -69,15 +69,30 @@ src/
 │   ├── repl.ts             # Node.js Readline interactive REPL loop
 │   ├── commands.ts         # Slash commands (/help, /model, /provider, /clear, /status, /exit)
 │   └── ui/                 # Herbie visual identity (mascot, banner, theme, renderer)
-├── core/                   # UI-agnostic agent runtime & context management (author-owned)
+├── core/                   # UI-agnostic autonomous agent runtime & context management
+│   ├── messages.ts         # Immutable message, content block & ConversationContext types
+│   ├── context.ts          # Immutable context transitions & provider-switch sanitization
+│   ├── errors.ts           # Structured AgentError, recoverable classification & usage tracking
+│   ├── events.ts           # AgentEvent union, AccumulatedTokenUsage & AgentRunResult
+│   ├── agent-loop.ts       # Bounded multi-turn tool-calling loop (streaming & non-streaming)
+│   └── agent.ts            # Stateful Agent with concurrent-run lock, transactional history & usage accounting
 ├── providers/              # Provider contracts, shared HTTP/streams, protocol adapters & thin entries
 │   ├── shared/             # Reusable native-fetch HTTP transport, SSE/NDJSON parsers & JSON helpers
 │   ├── adapters/           # Shared protocol implementations (chat-completions, ollama-native)
 │   ├── models.ts           # Curated free-tier model catalogs
 │   ├── groq.ts             # Groq free-tier provider entry
 │   └── ollama.ts           # Local Ollama provider entry
-└── tools/                  # Tool schemas & execution engine (author-owned)
-tests/                      # Vitest unit & integration tests
+└── tools/                  # UI-independent tool registry, fail-closed permissions, executor & built-ins
+    ├── types.ts            # Strongly typed Tool<TInput>, defineTool & ToolExecutionResult contracts
+    ├── errors.ts           # Structured ToolError & ToolErrorCode
+    ├── events.ts           # Tool lifecycle events (tool_start, tool_permission_denied, tool_complete)
+    ├── permissions.ts      # Fail-closed permission handler & harmless-demo allowlist
+    ├── registry.ts         # ToolRegistry & Zod-to-JSON-Schema projection
+    ├── executor.ts         # Bounded, cancellable tool execution engine & ToolResultMessage conversion
+    ├── index.ts            # Public tool barrel exports & createBuiltinToolRegistry()
+    └── builtin/            # Harmless Phase 1.7 demonstration tools (echo, calculator, time)
+docs/                       # Architecture documentation & Phase 1 completion report
+tests/                      # Vitest unit & end-to-end integration tests
 ```
 
 ---

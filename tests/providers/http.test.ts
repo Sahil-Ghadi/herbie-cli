@@ -320,4 +320,53 @@ describe("shared HTTP transport", () => {
       raw: '["not","an","object"]',
     });
   });
+
+  it("classifies DNS, connection refused, connection reset, and undici connect-timeout causes accurately", async () => {
+    const dnsErr = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("getaddrinfo ENOTFOUND api.groq.com"), { code: "ENOTFOUND" }),
+    });
+    await expect(
+      requestJson({
+        provider: "groq",
+        url: "https://api.groq.com/openai/v1/chat/completions",
+        method: "POST",
+        fetch: async () => {
+          throw dnsErr;
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: "ProviderError",
+      message: expect.stringContaining("DNS resolution failed (ENOTFOUND)"),
+      details: { provider: "groq", code: "network", retryable: true },
+    });
+
+    const timeoutCauseErr = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("Connect Timeout Error"), {
+        code: "UND_ERR_CONNECT_TIMEOUT",
+      }),
+    });
+    await expect(
+      requestJson({
+        provider: "groq",
+        url: "https://api.groq.com/openai/v1/chat/completions",
+        method: "POST",
+        fetch: async () => {
+          throw timeoutCauseErr;
+        },
+      }),
+    ).rejects.toMatchObject({
+      name: "ProviderError",
+      message: expect.stringContaining("UND_ERR_CONNECT_TIMEOUT"),
+      details: { provider: "groq", code: "timeout", retryable: true },
+    });
+
+    // Enhanced credential redaction for query params and header-style keys
+    const sanitized = redactCredentials(
+      "Failed calling https://example.test/v1?api_key=secret_query_val_999&token=tok_xyz x-api-key: hdr_secret_value_123",
+    );
+    expect(sanitized).not.toContain("secret_query_val_999");
+    expect(sanitized).not.toContain("tok_xyz");
+    expect(sanitized).not.toContain("hdr_secret_value_123");
+    expect(sanitized).toContain("[REDACTED]");
+  });
 });

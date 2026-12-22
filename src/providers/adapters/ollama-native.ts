@@ -687,6 +687,7 @@ export async function* streamOllamaChat(
     provider: OLLAMA_PROVIDER_ID,
     timeoutMs: transport.timeoutMs,
     ...(transport.signal !== undefined ? { signal: transport.signal } : {}),
+    ...(response.dispose !== undefined ? { onDispose: response.dispose } : {}),
   };
 
   for await (const line of parseNdjsonLines(response.body, streamOptions)) {
@@ -857,6 +858,17 @@ export async function* streamOllamaChat(
       sawDone = true;
       break;
     }
+  }
+
+  if (transport.signal?.aborted) {
+    throw new ProviderError("Ollama stream was aborted", {
+      provider: OLLAMA_PROVIDER_ID,
+      code: "aborted",
+      retryable: false,
+      ...(transport.signal.reason !== undefined
+        ? { cause: sanitizeErrorCause(transport.signal.reason, redactCredentials) }
+        : {}),
+    });
   }
 
   if (!sawDone) {

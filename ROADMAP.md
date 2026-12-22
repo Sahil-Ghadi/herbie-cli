@@ -14,10 +14,10 @@ Each phase must be completed before moving to the next. Core runtime components 
 - [x] **1.4 First LLM integration**: Protocol-adapter provider architecture (`adapters/chat-completions.ts`, `adapters/ollama-native.ts`, `shared/http.ts`, `models.ts`) with thin Groq (free-tier cloud) and Ollama (local) entries — automated tests and live Groq/Ollama text + tool-call verification complete.
 - [x] **1.5 Interactive terminal input**: Original Herbie terminal visual identity (mascot, compact welcome banner, mint-green theme, `NO_COLOR`/ASCII/narrow-width support), Node.js Readline REPL, slash commands (`/help`, `/model`, `/provider`, `/clear`, `/status`, `/exit`), single-prompt mode, and secure `.env` configuration.
 - [x] **1.6 Streaming responses**: Provider-independent `AsyncIterable<ProviderStreamEvent>` streaming contract, shared UTF-8 SSE/NDJSON parsers (`src/providers/shared/streams.ts`), Groq SSE and native Ollama NDJSON streaming, progressive terminal rendering with spinner handoff, and mid-stream `Ctrl+C` cancellation with consistent history rollback.
-- [ ] **1.7 Tool registry**: Tool registration, Zod input validation, and projection to provider `ToolDefinition`s.
-- [ ] **1.8 Agentic loop**: Core multi-turn tool-calling execution loop decoupled from terminal I/O.
-- [ ] **1.9 Cancellation and error handling**: End-to-end `AbortSignal` propagation and graceful error recovery.
-- [ ] **1.10 Complete runtime testing**: End-to-end integration tests for the Phase 1 runtime and CLI flow.
+- [x] **1.7 Tool registry**: Extensible `ToolRegistry` with Zod runtime validation and provider JSON Schema projection (`src/tools/registry.ts`), fail-closed permission layer (`src/tools/permissions.ts`), bounded/cancellable `executeToolCall` engine (`src/tools/executor.ts`), lifecycle events, and harmless demo tools (`echo`, `calculator`, `get_current_time`).
+- [x] **1.8 Agentic loop**: UI-independent autonomous agent runtime (`src/core/{agent,agent-loop,context,events,errors}.ts`) connecting streaming/non-streaming providers and the fail-closed tool engine with bounded iterations/tool-call limits, repeated-call guards, transactional history commit, and compact CLI tool indicators.
+- [x] **1.9 Cancellation and error handling**: End-to-end `AbortSignal` propagation across CLI/agent/providers/streams/tools, concurrent-run protection, recoverable vs. terminal error normalization, failed-run token accounting, credential redaction, and streaming terminal escape-sequence sanitization.
+- [x] **1.10 Complete runtime testing**: End-to-end integration tests, architecture and security audit, duplicate tool-call and oversized stream guards, reproducible performance benchmarks, release-readiness checks, and Phase 1 documentation (`docs/ARCHITECTURE.md`, `docs/PHASE1_REPORT.md`).
 
 ## Phase 2 — Coding capabilities
 

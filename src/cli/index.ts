@@ -3,16 +3,18 @@
 import { realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { createConfiguredProviders, loadDotEnv, resolveCliSettings } from "../config/settings.js";
+import { AgentError } from "../core/errors.js";
 import { formatVersionBanner } from "../index.js";
+import { ProviderError } from "../providers/errors.js";
 import { GROQ_PROVIDER_ID } from "../providers/models.js";
 import { OLLAMA_PROVIDER_ID } from "../providers/ollama.js";
 import type { FetchLike } from "../providers/shared/http.js";
+import { createBuiltinToolRegistry, createHarmlessDemoPermissionHandler } from "../tools/index.js";
 import { runRepl } from "./repl.js";
 import { CliSession } from "./session.js";
 import {
+  createAgentEventRenderer,
   createProcessTerminalIO,
-  createStreamTextRenderer,
-  formatAssistantResponse,
   formatCliError,
   formatErrorMessage,
   renderHelpText,
@@ -51,6 +53,7 @@ export interface StartCliDependencies {
   readonly cwd?: string;
   readonly loadEnv?: boolean;
   readonly capabilities?: Partial<TerminalCapabilities>;
+  readonly signal?: AbortSignal;
   readonly groqFetch?: FetchLike;
   readonly ollamaFetch?: FetchLike;
 }
@@ -109,10 +112,21 @@ export async function startCli(
     ...(deps?.ollamaFetch !== undefined ? { ollamaFetch: deps.ollamaFetch } : {}),
   });
 
+  const tools = createBuiltinToolRegistry();
+  const demoPermissionHandler = createHarmlessDemoPermissionHandler([
+    "echo",
+    "calculator",
+    "get_current_time",
+  ]);
+
   const session = new CliSession({
     providers: configured.registry,
     model: { provider: settings.provider, id: settings.model },
     systemPrompt: settings.systemPrompt,
+    tools,
+    permissionHandler: demoPermissionHandler,
+    workspace,
+    redactSecrets: secrets,
   });
 
   // Non-interactive single-prompt execution (-p / --prompt)
@@ -144,36 +158,47 @@ export async function startCli(
     const onSigint = (): void => {
       controller.abort(new Error("Cancelled by user (Ctrl+C)."));
     };
+    const onExternalAbort = (): void => {
+      controller.abort(deps?.signal?.reason ?? new Error("Cancelled."));
+    };
 
     if (attachSigint) {
       process.on("SIGINT", onSigint);
     }
+    if (deps?.signal !== undefined) {
+      if (deps.signal.aborted) {
+        onExternalAbort();
+      } else {
+        deps.signal.addEventListener("abort", onExternalAbort, { once: true });
+      }
+    }
 
-    const streamRenderer = settings.stream
-      ? createStreamTextRenderer(io, theme, { interactive: false })
-      : undefined;
+    const renderer = createAgentEventRenderer(io, theme, { interactive: false });
 
     try {
-      if (streamRenderer !== undefined) {
-        await session.sendStream(settings.prompt, {
-          signal: controller.signal,
-          onEvent: (event) => {
-            streamRenderer.handleEvent(event);
-          },
-        });
-        streamRenderer.finish();
-      } else {
-        const response = await session.send(settings.prompt, controller.signal);
-        io.writeLine(formatAssistantResponse(response.message, theme, false));
-      }
+      await session.run(settings.prompt, {
+        signal: controller.signal,
+        stream: settings.stream,
+        onEvent: (event) => {
+          renderer.handleEvent(event);
+        },
+      });
+      renderer.finish();
       return 0;
     } catch (error: unknown) {
-      streamRenderer?.finish();
+      renderer.finish();
+      const isAborted =
+        controller.signal.aborted ||
+        (error instanceof AgentError && error.details.code === "aborted") ||
+        (error instanceof ProviderError && error.details.code === "aborted");
       io.writeError(formatErrorMessage(formatCliError(error, secrets), theme));
-      return 1;
+      return isAborted ? 130 : 1;
     } finally {
       if (attachSigint) {
         process.off("SIGINT", onSigint);
+      }
+      if (deps?.signal !== undefined) {
+        deps.signal.removeEventListener("abort", onExternalAbort);
       }
     }
   }
@@ -187,6 +212,7 @@ export async function startCli(
     io,
     ...(deps?.input !== undefined ? { input: deps.input } : {}),
     ...(deps?.output !== undefined ? { output: deps.output } : {}),
+    ...(deps?.signal !== undefined ? { signal: deps.signal } : {}),
   });
 }
 

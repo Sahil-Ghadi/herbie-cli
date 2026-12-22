@@ -1,11 +1,40 @@
 import { ProviderError } from "../errors.js";
 import { redactCredentials, sanitizeErrorCause } from "./http.js";
 
+export const DEFAULT_MAX_STREAM_EVENT_BYTES = 1_048_576;
+
 export interface StreamReadOptions {
   readonly provider: string;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
   readonly redactSecrets?: readonly string[];
+  readonly maxEventBytes?: number;
+  readonly onDispose?: (abortUnderlying: boolean) => void;
+}
+
+function resolveMaxEventBytes(maxEventBytes: number | undefined): number {
+  if (maxEventBytes !== undefined && Number.isFinite(maxEventBytes) && maxEventBytes > 0) {
+    return Math.floor(maxEventBytes);
+  }
+  return DEFAULT_MAX_STREAM_EVENT_BYTES;
+}
+
+function assertWithinStreamLimit(
+  currentBytes: number,
+  limit: number,
+  provider: string,
+  format: "SSE" | "NDJSON",
+): void {
+  if (currentBytes > limit) {
+    throw new ProviderError(
+      `${provider} ${format} stream event exceeded maximum allowed size (${limit} bytes).`,
+      {
+        provider,
+        code: "invalid_response",
+        retryable: false,
+      },
+    );
+  }
 }
 
 function createAbortError(
@@ -106,11 +135,13 @@ async function* decodeUtf8Chunks(
   const redact = (text: string) => redactCredentials(text, options.redactSecrets);
   const decoder = new TextDecoder("utf-8");
   const reader = body.getReader();
+  let completedNormally = false;
 
   try {
     while (true) {
       const result = await readChunkWithControls(reader, options, redact);
       if (result.done) {
+        completedNormally = true;
         const trailing = decoder.decode();
         if (trailing.length > 0) {
           yield trailing;
@@ -126,6 +157,7 @@ async function* decodeUtf8Chunks(
       }
     }
   } finally {
+    options.onDispose?.(!completedNormally);
     try {
       await reader.cancel();
     } catch {
@@ -149,8 +181,10 @@ export async function* parseSseDataEvents(
   body: ReadableStream<Uint8Array>,
   options: StreamReadOptions,
 ): AsyncIterable<string> {
+  const maxEventBytes = resolveMaxEventBytes(options.maxEventBytes);
   let buffer = "";
   let dataLines: string[] = [];
+  let dataBytes = 0;
 
   const flushEvent = (): string | undefined => {
     if (dataLines.length === 0) {
@@ -158,11 +192,13 @@ export async function* parseSseDataEvents(
     }
     const payload = dataLines.join("\n");
     dataLines = [];
+    dataBytes = 0;
     return payload;
   };
 
   for await (const chunk of decodeUtf8Chunks(body, options)) {
     buffer += chunk;
+    assertWithinStreamLimit(buffer.length + dataBytes, maxEventBytes, options.provider, "SSE");
 
     while (true) {
       const newlineIndex = buffer.indexOf("\n");
@@ -193,6 +229,8 @@ export async function* parseSseDataEvents(
         if (value.startsWith(" ")) {
           value = value.slice(1);
         }
+        dataBytes += value.length + 1;
+        assertWithinStreamLimit(dataBytes, maxEventBytes, options.provider, "SSE");
         dataLines.push(value);
       }
     }
@@ -227,10 +265,12 @@ export async function* parseNdjsonLines(
   body: ReadableStream<Uint8Array>,
   options: StreamReadOptions,
 ): AsyncIterable<string> {
+  const maxEventBytes = resolveMaxEventBytes(options.maxEventBytes);
   let buffer = "";
 
   for await (const chunk of decodeUtf8Chunks(body, options)) {
     buffer += chunk;
+    assertWithinStreamLimit(buffer.length, maxEventBytes, options.provider, "NDJSON");
 
     while (true) {
       const newlineIndex = buffer.indexOf("\n");

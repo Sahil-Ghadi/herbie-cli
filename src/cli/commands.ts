@@ -14,6 +14,7 @@ import {
   formatWarningMessage,
   renderSlashHelpText,
   renderStatusSummary,
+  sanitizeTerminalText,
   type TerminalIO,
 } from "./ui/renderer.js";
 import type { TerminalTheme } from "./ui/theme.js";
@@ -91,10 +92,14 @@ async function handleModelCommand(arg: string, context: SlashCommandContext): Pr
       for (const model of models) {
         const isCurrent = model.id === current.id;
         const marker = isCurrent ? activeMark : " ";
-        const idText = isCurrent ? theme.accentBold(model.id) : model.id;
+        const safeId = sanitizeTerminalText(model.id);
+        const idText = isCurrent ? theme.accentBold(safeId) : safeId;
         io.writeLine(`  ${marker} ${idText}`);
       }
     } catch (error: unknown) {
+      if (signal?.aborted) {
+        throw error;
+      }
       io.writeError(formatErrorMessage(formatCliError(error, secrets), theme));
     }
     return;
@@ -237,6 +242,9 @@ async function handleProviderCommand(arg: string, context: SlashCommandContext):
         );
       }
     } catch (error: unknown) {
+      if (signal?.aborted) {
+        throw error;
+      }
       io.writeError(formatErrorMessage(formatCliError(error, secrets), theme));
       io.writeLine(
         formatInfoMessage(

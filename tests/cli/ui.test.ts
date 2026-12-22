@@ -19,6 +19,7 @@ import {
   renderMascotLines,
 } from "../../src/cli/ui/mascot.js";
 import {
+  createAgentEventRenderer,
   createLoadingIndicator,
   createStreamTextRenderer,
   extractVisibleAssistantText,
@@ -30,6 +31,7 @@ import {
   formatWarningMessage,
   renderHelpText,
   renderStatusSummary,
+  sanitizeTerminalText,
   type TerminalIO,
 } from "../../src/cli/ui/renderer.js";
 import {
@@ -38,9 +40,11 @@ import {
   stripAnsi,
   visibleLength,
 } from "../../src/cli/ui/theme.js";
+import { AgentError } from "../../src/core/errors.js";
 import type { AssistantMessage } from "../../src/core/messages.js";
 import { ProviderError } from "../../src/providers/errors.js";
 import { OLLAMA_DEFAULT_BASE_URL } from "../../src/providers/ollama.js";
+import { ToolError } from "../../src/tools/errors.js";
 
 describe("terminal capabilities and theme", () => {
   it("respects NO_COLOR and disables ANSI codes even on interactive TTYs", () => {
@@ -508,5 +512,152 @@ describe("renderer, assistant filtering, loading indicator, and status formattin
     expect(output).toBe("\nHello Herbie!\n\n");
     expect(output).not.toContain("hidden thought");
     expect(output).not.toContain("read_file");
+  });
+
+  it("renders compact agent tool indicators and AgentErrors without exposing arguments or raw reasoning", () => {
+    const writes: string[] = [];
+    const io: TerminalIO = {
+      write: (text) => writes.push(text),
+      writeLine: (line = "") => writes.push(`${line}\n`),
+      writeError: () => {},
+    };
+    const theme = createTheme({
+      isTTY: false,
+      columns: 80,
+      colorLevel: "none",
+      unicode: true,
+    });
+
+    const renderer = createAgentEventRenderer(io, theme, { interactive: true });
+    renderer.handleEvent({
+      type: "run_start",
+      model: { provider: "groq", id: "openai/gpt-oss-120b" },
+    });
+    renderer.handleEvent({ type: "turn_start", iteration: 1 });
+    renderer.handleEvent({ type: "thinking_delta", delta: "hidden internal reasoning" });
+    renderer.handleEvent({
+      type: "tool_call_delta",
+      index: 0,
+      id: "c1",
+      name: "calculator",
+      argumentsDelta: '{"secret_arg":"never_print"}',
+    });
+    renderer.handleEvent({
+      type: "tool_start",
+      toolCallId: "c1",
+      toolName: "calculator",
+      arguments: { operation: "multiply", a: 125, b: 48 },
+    });
+    renderer.handleEvent({
+      type: "tool_complete",
+      result: {
+        toolCallId: "c1",
+        toolName: "calculator",
+        content: [{ type: "text", text: "6000" }],
+        isError: false,
+        durationMs: 2,
+        truncated: false,
+      },
+    });
+    renderer.handleEvent({ type: "turn_start", iteration: 2 });
+    renderer.handleEvent({ type: "text_delta", delta: "125 × 48 = 6000" });
+    renderer.handleEvent({
+      type: "assistant_message",
+      streamed: true,
+      message: { role: "assistant", content: [{ type: "text", text: "125 × 48 = 6000" }] },
+    });
+    renderer.handleEvent({
+      type: "run_end",
+      result: {
+        context: { systemPrompt: "", messages: [] },
+        finalMessage: { role: "assistant", content: [{ type: "text", text: "125 × 48 = 6000" }] },
+        stopReason: "completed",
+        iterations: 2,
+        totalToolCalls: 1,
+        usage: { inputTokens: 10, outputTokens: 5, cachedInputTokens: 0 },
+      },
+    });
+
+    const output = writes.join("");
+    expect(output).toContain("Calling calculator…");
+    expect(output).toContain("✓ calculator completed");
+    expect(output).toContain("125 × 48 = 6000");
+    expect(output).not.toContain("hidden internal reasoning");
+    expect(output).not.toContain("never_print");
+
+    expect(formatCliError(new AgentError("Too many steps", { code: "max_iterations" }))).toContain(
+      "/clear",
+    );
+    expect(
+      formatCliError(new AgentError("Loop detected", { code: "repeated_tool_call" })),
+    ).toContain("/clear");
+  });
+
+  it("sanitizes malicious ANSI/OSC/control sequences across split streaming chunks and formats quota/tool/concurrent errors cleanly", () => {
+    // CSI clear screen, color spoof, OSC 52 clipboard hijack, OSC 8 hyperlink, 8-bit CSI, BEL, BS, CR
+    const hostile =
+      "\x1b[2J\x1b[31mFAKE\x1b[0m\x1b]52;c;YWJj\x07\x1b]8;;https://evil.test\x1b\\Click\x1b]8;;\x1b\\\x9b2K\x07\x08Safe\r\nLine\t2";
+    expect(sanitizeTerminalText(hostile)).toBe("FAKEClickSafe\nLine\t2");
+
+    // Split escape sequences across text_delta chunks in createAgentEventRenderer
+    const writes: string[] = [];
+    const io: TerminalIO = {
+      write: (text) => writes.push(text),
+      writeLine: (line = "") => writes.push(`${line}\n`),
+      writeError: () => {},
+    };
+    const theme = createTheme({
+      isTTY: false,
+      columns: 80,
+      colorLevel: "none",
+      unicode: false,
+    });
+
+    const renderer = createAgentEventRenderer(io, theme, { interactive: false });
+    renderer.handleEvent({ type: "turn_start", iteration: 1 });
+    renderer.handleEvent({ type: "text_delta", delta: "Hello \x1b" });
+    renderer.handleEvent({ type: "text_delta", delta: "]52;c;ZXZpbA==" });
+    renderer.handleEvent({ type: "text_delta", delta: "\x07World\x1b[" });
+    renderer.handleEvent({ type: "text_delta", delta: "31m!" });
+    renderer.finish();
+
+    expect(writes.join("")).toBe("Hello World!\n");
+
+    // Quota-exhausted 429 vs invalid response vs ToolError vs concurrent_run
+    const quotaMsg = formatCliError(
+      new ProviderError("Groq free-tier quota exhausted.", {
+        provider: "groq",
+        code: "rate_limit",
+        retryable: false,
+        statusCode: 429,
+      }),
+    );
+    expect(quotaMsg).toContain("quota reset");
+    expect(quotaMsg).toContain("/provider ollama");
+
+    const invalidRespMsg = formatCliError(
+      new ProviderError("Bad payload", {
+        provider: "groq",
+        code: "invalid_response",
+        retryable: false,
+      }),
+    );
+    expect(invalidRespMsg).toContain("/model");
+
+    const toolDeniedMsg = formatCliError(
+      new ToolError("Denied write", {
+        code: "permission_denied",
+        toolName: "write_file",
+      }),
+    );
+    expect(toolDeniedMsg).toContain("permission policy");
+
+    const concurrentMsg = formatCliError(
+      new AgentError("Run already in progress.", {
+        code: "concurrent_run",
+        recoverable: true,
+      }),
+    );
+    expect(concurrentMsg).toContain("already in progress");
   });
 });

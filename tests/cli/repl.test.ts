@@ -724,4 +724,197 @@ describe("interactive REPL, slash commands, history, and provider switching", ()
     expect(getStdout()).toContain("Clean next turn.");
     expect(getStdout()).toContain("2 messages");
   });
+
+  it("executes autonomous tool calls end-to-end in single-prompt (-p) and interactive REPL modes", async () => {
+    // 1. Single-prompt Groq SSE autonomous calculator tool call
+    const single = createTestIO();
+    let groqTurn = 0;
+    const groqBodies: Array<{
+      messages: Array<{ role: string; content: unknown }>;
+      tools?: unknown[];
+    }> = [];
+
+    const groqFetch: FetchLike = async (_url, init) => {
+      groqTurn += 1;
+      groqBodies.push(
+        JSON.parse(String(init?.body)) as {
+          messages: Array<{ role: string; content: unknown }>;
+          tools?: unknown[];
+        },
+      );
+
+      if (groqTurn === 1) {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `data: ${JSON.stringify({
+                  id: "chatcmpl_tc_1",
+                  model: "openai/gpt-oss-120b",
+                  choices: [
+                    {
+                      index: 0,
+                      delta: {
+                        tool_calls: [
+                          {
+                            index: 0,
+                            id: "call_calc_1",
+                            type: "function",
+                            function: {
+                              name: "calculator",
+                              arguments: '{"operation":"multiply","a":125,"b":48}',
+                            },
+                          },
+                        ],
+                      },
+                      finish_reason: "tool_calls",
+                    },
+                  ],
+                })}\n\n`,
+              ),
+            );
+            controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "text/event-stream" },
+        });
+      }
+
+      return createGroqSseResponse("openai/gpt-oss-120b", ["125 × 48 = ", "6000"], {
+        reasoning: "Hidden chain of thought",
+      });
+    };
+
+    const singleCode = await startCli(["-p", "Calculate 125 multiplied by 48."], {
+      env: { GROQ_API_KEY: FAKE_GROQ_KEY },
+      io: single.io,
+      capabilities: { isTTY: false, columns: 80, colorLevel: "none", unicode: true },
+      groqFetch,
+    });
+
+    expect(singleCode).toBe(0);
+    expect(single.getStderr()).toBe("");
+    expect(groqBodies).toHaveLength(2);
+    expect(groqBodies[0]?.tools).toHaveLength(3);
+    expect(groqBodies[1]?.messages.find((m) => m.role === "tool")?.content).toBe("6000");
+    expect(single.getStdout()).toContain("Calling calculator…");
+    expect(single.getStdout()).toContain("✓ calculator completed");
+    expect(single.getStdout()).toContain("125 × 48 = 6000");
+    expect(single.getStdout()).not.toContain("Hidden chain of thought");
+
+    // 2. Interactive REPL local Ollama NDJSON autonomous tool call
+    const replIo = createTestIO();
+    const input = new PassThrough();
+    const output = new PassThrough();
+    let ollamaTurn = 0;
+
+    const ollamaFetch: FetchLike = async () => {
+      ollamaTurn += 1;
+      if (ollamaTurn === 1) {
+        const encoder = new TextEncoder();
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(
+              encoder.encode(
+                `${JSON.stringify({
+                  model: "qwen3:8b",
+                  message: {
+                    role: "assistant",
+                    content: "",
+                    tool_calls: [{ function: { name: "echo", arguments: { text: "pong-local" } } }],
+                  },
+                  done: true,
+                  done_reason: "stop",
+                  prompt_eval_count: 20,
+                  eval_count: 8,
+                })}\n`,
+              ),
+            );
+            controller.close();
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { "content-type": "application/x-ndjson" },
+        });
+      }
+
+      return createOllamaNdjsonResponse("qwen3:8b", ["Echo returned: ", "pong-local"]);
+    };
+
+    const replPromise = startCli(["--provider", "ollama", "--model", "qwen3:8b"], {
+      env: {},
+      io: replIo.io,
+      input,
+      output,
+      capabilities: { isTTY: false, columns: 80, colorLevel: "none", unicode: true },
+      ollamaFetch,
+    });
+
+    input.write(`${["Use echo with pong-local", "/status", "/exit"].join("\n")}\n`);
+    input.end();
+
+    const replCode = await replPromise;
+    expect(replCode).toBe(0);
+    expect(replIo.getStderr()).toBe("");
+    expect(replIo.getStdout()).toContain("Calling echo…");
+    expect(replIo.getStdout()).toContain("✓ echo completed");
+    expect(replIo.getStdout()).toContain("Echo returned: pong-local");
+    // user + assistant(tool_call) + tool(result) + assistant(final) = 4 messages
+    expect(replIo.getStdout()).toContain("4 messages");
+  });
+
+  it("cancels single-prompt (-p) runs cleanly via AbortSignal with exit code 130 and strips hostile escape sequences", async () => {
+    // 1. Single-prompt cancellation via external AbortSignal
+    const cancelIo = createTestIO();
+    const controller = new AbortController();
+    let fetchSignal: AbortSignal | undefined;
+
+    const slowGroqFetch: FetchLike = async (_url, init) => {
+      fetchSignal = init?.signal ?? undefined;
+      return new Promise<Response>((_resolve, reject) => {
+        init?.signal?.addEventListener("abort", () => {
+          reject(init.signal?.reason ?? new Error("aborted"));
+        });
+      });
+    };
+
+    const pending = startCli(["-p", "Take forever"], {
+      env: { GROQ_API_KEY: FAKE_GROQ_KEY },
+      io: cancelIo.io,
+      capabilities: { isTTY: false, columns: 80, colorLevel: "none", unicode: false },
+      signal: controller.signal,
+      groqFetch: slowGroqFetch,
+    });
+
+    setTimeout(() => controller.abort("stop_single_prompt"), 15);
+    const exitCode = await pending;
+    expect(exitCode).toBe(130);
+    expect(fetchSignal?.aborted).toBe(true);
+    expect(cancelIo.getStderr()).toContain("Request cancelled.");
+    expect(cancelIo.getStderr()).not.toContain(FAKE_GROQ_KEY);
+
+    // 2. Hostile escape sequences in streamed assistant response are stripped before terminal output
+    const safeIo = createTestIO();
+    const hostileGroqFetch: FetchLike = async () =>
+      createGroqSseResponse("openai/gpt-oss-120b", [
+        "Clean \x1b[2J\x1b]52;c;cHduZWQ=\x07",
+        "output!\x1b[31m",
+      ]);
+
+    const safeCode = await startCli(["-p", "Test sanitization"], {
+      env: { GROQ_API_KEY: FAKE_GROQ_KEY },
+      io: safeIo.io,
+      capabilities: { isTTY: false, columns: 80, colorLevel: "none", unicode: false },
+      groqFetch: hostileGroqFetch,
+    });
+
+    expect(safeCode).toBe(0);
+    expect(safeIo.getStdout()).toBe("Clean output!\n");
+    expect(safeIo.getStdout()).not.toContain("\x1b");
+  });
 });

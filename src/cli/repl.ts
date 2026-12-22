@@ -1,20 +1,20 @@
 import { createInterface } from "node:readline";
 import type { CliSettings, ConfiguredProviders, SupportedProviderId } from "../config/settings.js";
+import { AgentError } from "../core/errors.js";
 import { ProviderError } from "../providers/errors.js";
 import { GROQ_PROVIDER_ID } from "../providers/models.js";
 import { handleSlashCommand } from "./commands.js";
 import type { CliSession } from "./session.js";
 import { renderWelcomeBanner } from "./ui/banner.js";
 import {
+  type AgentEventRenderer,
+  createAgentEventRenderer,
   createLoadingIndicator,
   createProcessTerminalIO,
-  createStreamTextRenderer,
-  formatAssistantResponse,
   formatCliError,
   formatErrorMessage,
   formatPrompt,
   formatWarningMessage,
-  type StreamTextRenderer,
   type TerminalIO,
 } from "./ui/renderer.js";
 import type { TerminalTheme } from "./ui/theme.js";
@@ -28,6 +28,7 @@ export interface ReplOptions {
   readonly io?: TerminalIO;
   readonly input?: NodeJS.ReadableStream;
   readonly output?: NodeJS.WritableStream;
+  readonly signal?: AbortSignal;
 }
 
 export async function runRepl(options: ReplOptions): Promise<number> {
@@ -59,7 +60,7 @@ export async function runRepl(options: ReplOptions): Promise<number> {
 
   const loader = createLoadingIndicator(io, theme);
   let activeAbortController: AbortController | undefined;
-  let activeStreamRenderer: StreamTextRenderer | undefined;
+  let activeRenderer: AgentEventRenderer | undefined;
   let cancelledByUser = false;
   let streamClosed = false;
   let exitRequested = false;
@@ -68,10 +69,14 @@ export async function runRepl(options: ReplOptions): Promise<number> {
 
   const handleSigint = (): void => {
     if (activeAbortController !== undefined) {
+      if (cancelledByUser) {
+        return;
+      }
       cancelledByUser = true;
+      pendingLines.length = 0;
       loader.stop();
-      if (activeStreamRenderer?.hasOutput()) {
-        activeStreamRenderer.finish();
+      if (activeRenderer?.hasOutput()) {
+        activeRenderer.finish();
       }
       activeAbortController.abort(new Error("Cancelled by user (Ctrl+C)."));
       io.writeLine(formatWarningMessage("Request cancelled.", theme));
@@ -80,9 +85,21 @@ export async function runRepl(options: ReplOptions): Promise<number> {
 
     if (!exitRequested) {
       exitRequested = true;
+      pendingLines.length = 0;
       io.writeLine(`\n${theme.muted("Exiting Herbie. Goodbye.")}`);
       rl.close();
     }
+  };
+
+  const handleExternalAbort = (): void => {
+    exitRequested = true;
+    pendingLines.length = 0;
+    loader.stop();
+    if (activeAbortController !== undefined) {
+      cancelledByUser = true;
+      activeAbortController.abort(options.signal?.reason ?? new Error("Session aborted."));
+    }
+    rl.close();
   };
 
   const processLine = async (rawLine: string): Promise<void> => {
@@ -149,37 +166,32 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     activeAbortController = controller;
     cancelledByUser = false;
 
-    const streamRenderer = settings.stream
-      ? createStreamTextRenderer(io, theme, { interactive: true, loader })
-      : undefined;
-    activeStreamRenderer = streamRenderer;
+    const renderer = createAgentEventRenderer(io, theme, { interactive: true, loader });
+    activeRenderer = renderer;
 
     loader.start("Thinking");
     try {
-      if (streamRenderer !== undefined) {
-        await session.sendStream(trimmed, {
-          signal: controller.signal,
-          onEvent: (event) => {
-            streamRenderer.handleEvent(event);
-          },
-        });
-        streamRenderer.finish();
-      } else {
-        const response = await session.send(trimmed, controller.signal);
-        loader.stop();
-        io.writeLine(formatAssistantResponse(response.message, theme, true));
-      }
+      await session.run(trimmed, {
+        signal: controller.signal,
+        stream: settings.stream,
+        onEvent: (event) => {
+          renderer.handleEvent(event);
+        },
+      });
+      renderer.finish();
     } catch (error: unknown) {
       loader.stop();
-      streamRenderer?.finish();
-      if (cancelledByUser && error instanceof ProviderError && error.details.code === "aborted") {
-        // Already reported by Ctrl+C handler.
-      } else {
+      renderer.finish();
+      const isUserAborted =
+        cancelledByUser &&
+        ((error instanceof AgentError && error.details.code === "aborted") ||
+          (error instanceof ProviderError && error.details.code === "aborted"));
+      if (!isUserAborted) {
         io.writeError(formatErrorMessage(formatCliError(error, secrets), theme));
       }
     } finally {
       loader.stop();
-      activeStreamRenderer = undefined;
+      activeRenderer = undefined;
       activeAbortController = undefined;
       cancelledByUser = false;
     }
@@ -234,6 +246,13 @@ export async function runRepl(options: ReplOptions): Promise<number> {
   if (attachProcessSigint) {
     process.on("SIGINT", handleSigint);
   }
+  if (options.signal !== undefined) {
+    if (options.signal.aborted) {
+      handleExternalAbort();
+    } else {
+      options.signal.addEventListener("abort", handleExternalAbort, { once: true });
+    }
+  }
 
   try {
     const model = session.getModel();
@@ -266,6 +285,9 @@ export async function runRepl(options: ReplOptions): Promise<number> {
     loader.stop();
     if (attachProcessSigint) {
       process.off("SIGINT", handleSigint);
+    }
+    if (options.signal !== undefined) {
+      options.signal.removeEventListener("abort", handleExternalAbort);
     }
     rl.off("line", onLine);
     rl.off("SIGINT", handleSigint);
